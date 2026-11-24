@@ -234,22 +234,7 @@ class ObjectKeyIdentity:
 UNFULL_CHUNK_ATTRIBUTE = "_lmcache_internal.unfull_chunk"
 """``extra_attributes`` flag on an unfull-chunk (tail) key, which
 ``StorePolicy.should_store`` reads to keep tails out of L2. It is outside the
-``lmcache.`` prefix connectors copy, and :func:`_request_extra_attributes`
-drops it from request configs, so only the server can set it."""
-
-
-def _request_extra_attributes(
-    request_configs: Mapping[str, object] | None,
-) -> dict[str, object]:
-    """Return the ``extra_attributes`` for keys built from request configs,
-    without server-internal ones (:data:`UNFULL_CHUNK_ATTRIBUTE`)."""
-    if not request_configs:
-        return {}
-    return {
-        key: value
-        for key, value in request_configs.items()
-        if key != UNFULL_CHUNK_ATTRIBUTE
-    }
+``lmcache.`` prefix that connectors copy from request configs."""
 
 
 @dataclass(frozen=True, init=False)
@@ -895,7 +880,9 @@ def ipc_key_to_object_keys(
         for ``object_group_ids[i]``.
     """
     cache_salt = ipc_key.cache_salt
-    extra_attributes = _request_extra_attributes(ipc_key.request_configs)
+    extra_attributes = (
+        ipc_key.request_configs if ipc_key.request_configs is not None else {}
+    )
     tags = get_request_tags(ipc_key.request_configs)
 
     return [
@@ -964,7 +951,9 @@ def ipc_key_to_grouped_object_keys(
         configs are present.
     """
     tags = get_request_tags(ipc_key.request_configs)
-    extra_attributes = _request_extra_attributes(ipc_key.request_configs)
+    extra_attributes = (
+        ipc_key.request_configs if ipc_key.request_configs is not None else {}
+    )
     rows: list[GroupedObjectKeys] = []
     for object_group_id in object_group_ids:
         layout_desc = group_layout_descs.get(object_group_id)
