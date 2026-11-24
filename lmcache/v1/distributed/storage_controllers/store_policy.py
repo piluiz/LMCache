@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""
-Store policy interface and default implementation for L1-to-L2 storage decisions.
+"""Store policy interface and default implementation for L1-to-L2 storage.
 
-The store policy makes these decisions after data is written to L1:
-1. Should the key be stored to L2 at all?
-2. Which L2 adapter(s) should each key be stored to?
-3. After a successful L2 store, should the key be deleted from L1?
-"""
+After a key is written to L1, the policy decides whether it goes to L2, to
+which adapter(s), and whether to delete it from L1 once stored."""
 
 # Standard
 from abc import ABC, abstractmethod
@@ -22,10 +18,8 @@ class StorePolicy(ABC):
     Abstract interface for store decisions.
 
     The store policy is called by the StoreController to decide:
-    1. Whether a key goes to L2 at all (should_store; by default every key
-       except unfull-chunk tails).
-    2. Which adapter(s) to store each key to (select_store_targets).
-    3. Which keys to delete from L1 after successful L2 store
+    1. Which adapter(s) to store each key to (select_store_targets).
+    2. Which keys to delete from L1 after successful L2 store
        (select_l1_deletions).
 
     Args:
@@ -38,22 +32,10 @@ class StorePolicy(ABC):
         self._l1_managers = l1_managers
 
     def should_store(self, key: ObjectKey) -> bool:
-        """
-        Decide whether a key just written to L1 is a candidate for L2.
-
-        The StoreController drops keys this returns ``False`` for before
-        they are queued, so they never reach ``select_store_targets``.
-        The default skips unfull-chunk tails (keys whose
-        ``extra_attributes`` set ``UNFULL_CHUNK_ATTRIBUTE``): lookups read
-        tails from L1 only. Override to skip by other key fields (tags,
-        cache_salt, ...) or to store tails as well.
-
-        Args:
-            key: A key that was just written to L1.
-
-        Returns:
-            Whether ``key`` may be stored to L2.
-        """
+        """Whether a key just written to L1 may be stored to L2; rejected keys
+        never reach ``select_store_targets``. The default skips unfull-chunk
+        tails (``UNFULL_CHUNK_ATTRIBUTE``), which lookups read from L1 only.
+        Override to skip by other key fields or to store tails too."""
         return not key.extra_attributes.get(UNFULL_CHUNK_ATTRIBUTE, False)
 
     @abstractmethod

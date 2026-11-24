@@ -616,9 +616,7 @@ class MPCacheServerContext:
             object_group_ids: Object group ids to produce keys for.
 
         Returns:
-            One object key per entry of ``object_group_ids``, in order. Each
-            key's ``extra_attributes`` sets :data:`UNFULL_CHUNK_ATTRIBUTE`, so
-            the store policy keeps it out of L2 (#6747).
+            One object key per entry of ``object_group_ids``, in order.
 
         Raises:
             ValueError: If ``key.worker_id`` is ``None`` or ``key.end`` is
@@ -643,7 +641,8 @@ class MPCacheServerContext:
                 ),
             )
         ]
-        # Each key owns its extra_attributes copy, so marking it is local.
+        # Mark tails so the store policy keeps them out of L2 (#6747). Each
+        # key owns its extra_attributes copy, so marking it is local.
         for unfull_key in unfull_keys:
             unfull_key.extra_attributes[UNFULL_CHUNK_ATTRIBUTE] = True
         return unfull_keys

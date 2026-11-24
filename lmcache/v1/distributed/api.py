@@ -232,24 +232,17 @@ class ObjectKeyIdentity:
 
 
 UNFULL_CHUNK_ATTRIBUTE = "_lmcache_internal.unfull_chunk"
-"""``ObjectKey.extra_attributes`` entry set to ``True`` on the key of an
-unfull chunk (the tail after the last full chunk). It does not change the
-key's identity; ``StorePolicy.should_store`` reads it to keep tails out of L2,
-since lookups read tails from L1 only.
-
-The name is outside the ``lmcache.`` prefix that connectors copy from
-``kv_transfer_params``, and :func:`_request_extra_attributes` drops it from
-request configs, so only the server can set it."""
+"""``extra_attributes`` flag on an unfull-chunk (tail) key, which
+``StorePolicy.should_store`` reads to keep tails out of L2. It is outside the
+``lmcache.`` prefix connectors copy, and :func:`_request_extra_attributes`
+drops it from request configs, so only the server can set it."""
 
 
 def _request_extra_attributes(
     request_configs: Mapping[str, object] | None,
 ) -> dict[str, object]:
-    """Return the ``extra_attributes`` for keys built from request configs.
-
-    Server-internal attributes (:data:`UNFULL_CHUNK_ATTRIBUTE`) are dropped,
-    so a request cannot set them.
-    """
+    """Return the ``extra_attributes`` for keys built from request configs,
+    without server-internal ones (:data:`UNFULL_CHUNK_ATTRIBUTE`)."""
     if not request_configs:
         return {}
     return {
@@ -273,8 +266,7 @@ class ObjectKey:
     """Request-scoped metadata exposed to L2 adapters.
 
     This field is excluded from equality, hashing, and ``repr``.
-    Upstream modules may enrich it before dispatch (for example
-    :data:`UNFULL_CHUNK_ATTRIBUTE`).
+    Upstream modules may enrich it before dispatch.
     L1 managers and L2 adapters should not mutate it.
     """
 
@@ -886,9 +878,8 @@ def ipc_key_to_object_keys(
     where a caller passes ``ipc_key`` but forgets the salt.
 
     ``request_configs`` is likewise read from ``ipc_key`` and exposed through
-    every produced key's ``extra_attributes`` field, without server-internal
-    attributes. Each key receives a shallow copy so modules can enrich one key
-    without affecting another.
+    every produced key's ``extra_attributes`` field. Each key receives a
+    shallow copy so modules can enrich one key without affecting another.
 
     Args:
         ipc_key: The IPC key providing model_name, world_size, worker_id,
