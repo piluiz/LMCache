@@ -79,20 +79,27 @@ class P2PStorePolicy(StorePolicy):
             for ad in adapters
             if not isinstance(ad.config, P2PL2AdapterConfig)
         }
+        peer_index = self._peer_above_threshold(adapters)
+        if peer_index is not None:
+            self._next_peer += 1
+            targets[peer_index] = list(keys)
+        return targets
+
+    def _peer_above_threshold(self, adapters: list[L2AdapterDescriptor]) -> int | None:
+        """The index of the write-enabled peer whose turn it is, if the local
+        DRAM L1's used fraction is at or above its threshold; else None."""
         peers = [
             (ad.index, config)
             for ad in adapters
             if (config := _peer_write_config(ad)) is not None
         ]
         if not peers or self._local_dram_l1 is None:
-            return targets
-
+            return None
         peer_index, peer_config = peers[self._next_peer % len(peers)]
         used_bytes, total_bytes = self._local_dram_l1.get_memory_usage()
         if used_bytes >= peer_config.write_l1_usage_threshold * total_bytes:
-            self._next_peer += 1
-            targets[peer_index] = list(keys)
-        return targets
+            return peer_index
+        return None
 
     def select_l1_deletions(
         self,
@@ -110,6 +117,17 @@ class P2PStorePolicy(StorePolicy):
             All keys when ``adapter`` stores into a peer, otherwise none.
         """
         if _peer_write_config(adapter) is None:
+            return []
+        return list(keys)
+
+    def select_unstored_l1_deletions(
+        self,
+        keys: list[ObjectKey],
+        adapters: list[L2AdapterDescriptor],
+    ) -> list[ObjectKey]:
+        """Above the threshold, delete the rejected keys from L1, as a stored
+        key would leave it for a peer; below it, keep them local."""
+        if self._peer_above_threshold(adapters) is None:
             return []
         return list(keys)
 

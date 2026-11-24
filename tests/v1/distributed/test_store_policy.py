@@ -316,3 +316,70 @@ class TestShouldStore:
                 return True
 
         assert StoreEverythingPolicy([]).should_store(make_unfull_chunk_key(0))
+
+
+# =============================================================================
+# StorePolicy.select_unstored_l1_deletions Tests
+# =============================================================================
+
+
+class TestSelectUnstoredL1Deletions:
+    """Which keys rejected by should_store each policy drops from L1."""
+
+    def test_default_keeps_rejected_keys(self):
+        """Under ``default`` a tail stays in L1 until normal eviction."""
+        policy = create_store_policy("default", [])
+        keys = [make_unfull_chunk_key(0)]
+
+        assert policy.select_unstored_l1_deletions(keys, [make_descriptor(0)]) == []
+
+    def test_skip_l1_drops_rejected_keys(self):
+        """Under ``skip_l1`` (meant for noop eviction) nothing else would free
+        a tail, so it leaves L1 right away."""
+        policy = create_store_policy("skip_l1", [])
+        keys = [make_unfull_chunk_key(i) for i in range(2)]
+
+        assert policy.select_unstored_l1_deletions(keys, []) == keys
+
+    @pytest.mark.parametrize(
+        ("used_bytes", "deleted"),
+        [
+            pytest.param(699, False, id="below-the-threshold"),
+            pytest.param(700, True, id="at-the-threshold"),
+            pytest.param(950, True, id="above-the-threshold"),
+        ],
+    )
+    def test_p2p_drops_rejected_keys_from_the_threshold_on(
+        self, used_bytes: int, deleted: bool
+    ):
+        """A tail leaves L1 where a stored key would go to a peer, and does
+        not advance the peers' turn."""
+        policy = make_p2p_policy(used_bytes)
+        keys = [make_unfull_chunk_key(0)]
+        adapters = [make_peer_descriptor(0), make_peer_descriptor(1)]
+
+        result = policy.select_unstored_l1_deletions(keys, adapters)
+
+        assert result == (keys if deleted else [])
+        assert sorted(policy.select_store_targets(keys, adapters)) == (
+            [0] if deleted else []
+        )
+
+    @pytest.mark.parametrize(
+        "adapters",
+        [
+            pytest.param([], id="no-adapters"),
+            pytest.param([make_descriptor(0)], id="no-peer"),
+            pytest.param(
+                [make_peer_descriptor(0, write_enabled=False)], id="read-only-peer"
+            ),
+        ],
+    )
+    def test_p2p_keeps_rejected_keys_without_a_write_enabled_peer(self, adapters):
+        """With no peer to overflow into, a tail stays local at any usage."""
+        policy = make_p2p_policy(used_bytes=1000)
+
+        assert (
+            policy.select_unstored_l1_deletions([make_unfull_chunk_key(0)], adapters)
+            == []
+        )

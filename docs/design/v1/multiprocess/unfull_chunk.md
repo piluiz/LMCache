@@ -115,7 +115,7 @@ Server:
 | `LookupModule.query_prefetch_status` / `wait_prefetch_status` / `free_lookup_locks` | Token reply and tail release as above. |
 | `LayoutDescRegistry.register` | New argument `group_unfull_chunk_layout_descs`. New `find_group_unfull_chunk_layout_descs()`, which falls back to the full-chunk layouts. |
 | `StorageManager` | `reserve_write` gets `is_temporary: bool = False`. |
-| `StorePolicy` | New non-abstract `should_store(key) -> bool`; the default returns `False` for keys marked as unfull chunks. `StoreController` drops rejected keys before queueing them, so tails never reach `select_store_targets`. |
+| `StorePolicy` | New non-abstract `should_store(key) -> bool`; the default returns `False` for keys marked as unfull chunks. `StoreController` drops rejected keys before queueing them, so tails never reach `select_store_targets`. New non-abstract `select_unstored_l1_deletions(keys, adapters)` picks which rejected keys leave L1 at once: none by default, all under `skip_l1`, all under `p2p` at or above its usage threshold. |
 | `group_view.slice_block_ids_per_group` | New keyword `include_unfull_chunk`: `end` may be unaligned, and the slice keeps the block holding the last token (ceil instead of floor). |
 | `BaseCacheContext` (CPU, CUDA, NPU, MUSA) | New `get_temp_staging_buffer(num_bytes)`: the start of the transfer staging buffer as one flat region (GDS-registered where the buffer is), or `None` if the buffer is smaller. Tail objects with a lead block stage there. |
 | `object_group_transfer` | New functions: `has_unfull_chunk_lead_block`, `get_unfull_chunk_layout_desc`, `trim_and_stage_unfull_chunk_block_ids`, `get_unfull_chunk_staging_buffer`, `transfer_unfull_chunk`, `split_unfull_chunk_block_ids`. The CUDA copy kernel is **unchanged**. |
@@ -361,8 +361,12 @@ multiple of `T`.)
 - Tails are served from L1 only, so they are never offloaded to L2: the
   default `StorePolicy.should_store` rejects keys marked as unfull chunks
   (#6747). A store policy that overrides `should_store` can store them, but no
-  lookup reads them there yet. Eviction treats tails like any other L1
-  object. Tails are not shared over P2P L1 either. Looking tails up in L2, and
+  lookup reads them there yet. Under `default`, a tail stays in L1 until
+  eviction removes it like any other object. A policy that frees L1 after
+  each store frees tails through `select_unstored_l1_deletions` instead:
+  `skip_l1` (meant for `noop` eviction, which never evicts) deletes a tail
+  right after its write, and `p2p` does so at or above its usage threshold.
+  Tails are not shared over P2P L1 either. Looking tails up in L2, and
   P2P lookup of tails for LMCache-native PD, are follow-ups.
 - A prompt shorter than one chunk has no full chunk to look up, so its tail is
   never tried.

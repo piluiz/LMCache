@@ -652,8 +652,19 @@ class StoreController(StorageControllerInterface):
         # A rewritten key is deleted again once its own store finishes.
         self._deferred_l1_deletions.difference_update(keys)
         # Keys the policy rejects (by default, unfull-chunk tails) take no
-        # budget and never reach select_store_targets.
-        keys = [key for key in keys if self._policy.should_store(key)]
+        # budget and never reach select_store_targets. The policy decides
+        # whether they leave L1 now, as they never reach select_l1_deletions.
+        accepted: list[ObjectKey] = []
+        rejected: list[ObjectKey] = []
+        for key in keys:
+            (accepted if self._policy.should_store(key) else rejected).append(key)
+        keys = accepted
+        if rejected:
+            delete_keys = self._policy.select_unstored_l1_deletions(
+                rejected, self._routing_descriptors()
+            )
+            if delete_keys:
+                self._delete_from_l1(delete_keys)
         for group in _group_keys_by_shape(keys).values():
             self._queued.append(group)
             self._queued_keys.update(group)
@@ -697,17 +708,18 @@ class StoreController(StorageControllerInterface):
         budget = total_bytes * cfg.trigger_watermark * (1 - cfg.eviction_ratio)
         return self._in_flight_bytes >= budget
 
-    def _submit_store_for_single_shape(self, keys: list[ObjectKey]) -> None:
-        """Submit ``keys`` (all same shape) to their target adapters."""
-        # Only route to adapters that are live (not draining). Descriptors
-        # for draining adapters are kept for in-flight completion handling
-        # but excluded here so no new task targets them.
-        routing_descriptors = [
+    def _routing_descriptors(self) -> list[L2AdapterDescriptor]:
+        """Descriptors of the live (not draining) adapters. Draining ones stay
+        in ``_adapter_descriptors`` for in-flight completions only."""
+        return [
             desc
             for adapter_id, desc in self._adapter_descriptors.items()
             if adapter_id not in self._draining
         ]
-        plan = self._policy.select_store_targets(keys, routing_descriptors)
+
+    def _submit_store_for_single_shape(self, keys: list[ObjectKey]) -> None:
+        """Submit ``keys`` (all same shape) to their target adapters."""
+        plan = self._policy.select_store_targets(keys, self._routing_descriptors())
 
         l1_mgr = self._l1_manager
 

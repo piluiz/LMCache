@@ -40,6 +40,10 @@ from lmcache.v1.distributed.l2_adapters.mock_l2_adapter import (
     MockL2Adapter,
     MockL2AdapterConfig,
 )
+from lmcache.v1.distributed.l2_adapters.p2p_l2_adapter import P2PL2AdapterConfig
+from lmcache.v1.distributed.storage_controllers.p2p_store_policy import (
+    P2PStorePolicy,
+)
 from lmcache.v1.distributed.storage_controllers.store_controller import (
     StoreController,
     StoreListener,
@@ -1350,3 +1354,115 @@ class TestBufferOnlyMode:
 
         ctrl.stop()
         adapter.close()
+
+    def test_unfull_chunk_leaves_l1_without_l2_store(self, l1_manager):
+        """With nothing that evicts, a tail leaves L1 right away and never
+        reaches L2; a full chunk is stored, then leaves L1 as before."""
+        adapter = make_adapter()
+        ctrl = StoreController(
+            l1_manager=l1_manager,
+            l2_adapters=[adapter],
+            adapter_descriptors=[make_descriptor(0)],
+            policy=BufferOnlyStorePolicy([l1_manager]),
+        )
+        ctrl.start()
+
+        tail, full = make_unfull_chunk_key(0), make_object_key(1)
+        write_keys_to_l1(l1_manager, [tail, full], make_layout())
+
+        assert wait_for_condition(lambda: adapter.debug_has_key(full))
+        assert wait_for_condition(
+            lambda: l1_manager.get_object_state(tail) is None
+            and l1_manager.get_object_state(full) is None
+        )
+        time.sleep(0.3)
+        assert not adapter.debug_has_key(tail)
+        assert adapter.debug_get_stored_object_count() == 1
+
+        ctrl.stop()
+        adapter.close()
+
+    def test_read_locked_unfull_chunk_deleted_after_reader_finishes(self, l1_manager):
+        """A tail still being read is not deleted under the reader; it
+        leaves L1 once the reader is done."""
+        locked = threading.Event()
+        asked = threading.Event()
+
+        class WaitingPolicy(BufferOnlyStorePolicy):
+            def select_unstored_l1_deletions(self, keys, adapters):
+                assert locked.wait(5.0)
+                asked.set()
+                return super().select_unstored_l1_deletions(keys, adapters)
+
+        adapter = make_adapter()
+        ctrl = StoreController(
+            l1_manager=l1_manager,
+            l2_adapters=[adapter],
+            adapter_descriptors=[make_descriptor(0)],
+            policy=WaitingPolicy([l1_manager]),
+        )
+        ctrl.start()
+
+        tail = make_unfull_chunk_key(0)
+        write_keys_to_l1(l1_manager, [tail], make_layout())
+        assert l1_manager.reserve_read([tail])[tail][0] == L1Error.SUCCESS
+        locked.set()
+
+        assert asked.wait(5.0)
+        time.sleep(0.3)
+        assert l1_manager.get_object_state(tail) is not None
+
+        l1_manager.finish_read([tail])
+        assert wait_for_condition(lambda: l1_manager.get_object_state(tail) is None)
+        assert not adapter.debug_has_key(tail)
+
+        ctrl.stop()
+        adapter.close()
+
+
+class TestP2PPolicyUnfullChunks:
+    """P2PStorePolicy drops a tail from L1 only where it would move a full
+    chunk to a peer. A MockL2Adapter stands in for the peer."""
+
+    @pytest.mark.parametrize(
+        ("threshold", "above"),
+        [
+            pytest.param(1e-9, True, id="above-the-threshold"),
+            pytest.param(1.0, False, id="below-the-threshold"),
+        ],
+    )
+    def test_tail_and_full_chunk(self, l1_manager, threshold: float, above: bool):
+        peer = make_adapter()
+        config = P2PL2AdapterConfig(
+            peer_mq_server_url="tcp://peer0:5555",
+            peer_transfer_channel_server_url="peer0:7600",
+            write_enabled=True,
+            write_l1_usage_threshold=threshold,
+        )
+        ctrl = StoreController(
+            l1_manager=l1_manager,
+            l2_adapters=[peer],
+            adapter_descriptors=[L2AdapterDescriptor(index=0, config=config)],
+            policy=P2PStorePolicy([l1_manager]),
+        )
+        ctrl.start()
+
+        tail, full = make_unfull_chunk_key(0), make_object_key(1)
+        write_keys_to_l1(l1_manager, [tail, full], make_layout())
+
+        if above:
+            # The full chunk moves to the peer; the tail is just dropped.
+            assert wait_for_condition(lambda: peer.debug_has_key(full))
+            assert wait_for_condition(
+                lambda: l1_manager.get_object_state(tail) is None
+                and l1_manager.get_object_state(full) is None
+            )
+        else:
+            time.sleep(0.3)
+            assert l1_manager.get_object_state(tail) is not None
+            assert l1_manager.get_object_state(full) is not None
+            assert not peer.debug_has_key(full)
+        assert not peer.debug_has_key(tail)
+
+        ctrl.stop()
+        peer.close()

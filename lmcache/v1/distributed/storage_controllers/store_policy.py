@@ -21,6 +21,8 @@ class StorePolicy(ABC):
     1. Which adapter(s) to store each key to (select_store_targets).
     2. Which keys to delete from L1 after successful L2 store
        (select_l1_deletions).
+    3. Which keys rejected by should_store to delete from L1
+       (select_unstored_l1_deletions).
 
     Args:
         l1_managers: Every L1 manager of the storage manager, in
@@ -37,6 +39,17 @@ class StorePolicy(ABC):
         tails (``UNFULL_CHUNK_ATTRIBUTE``), which lookups read from L1 only.
         Override to skip by other key fields or to store tails too."""
         return not key.extra_attributes.get(UNFULL_CHUNK_ATTRIBUTE, False)
+
+    def select_unstored_l1_deletions(
+        self,
+        keys: list[ObjectKey],
+        adapters: list[L2AdapterDescriptor],
+    ) -> list[ObjectKey]:
+        """Which keys ``should_store`` rejected to delete from L1 right away,
+        given the live L2 ``adapters``. Rejected keys never reach
+        ``select_l1_deletions``, so a policy that frees L1 after each store
+        frees them here. The default keeps them all."""
+        return []
 
     @abstractmethod
     def select_store_targets(
@@ -198,6 +211,15 @@ class BufferOnlyStorePolicy(DefaultStorePolicy):
         Returns:
             All keys (remove everything from L1).
         """
+        return list(keys)
+
+    def select_unstored_l1_deletions(
+        self,
+        keys: list[ObjectKey],
+        adapters: list[L2AdapterDescriptor],
+    ) -> list[ObjectKey]:
+        """Delete every rejected key from L1 too, as nothing else frees it
+        under the ``noop`` eviction this policy is meant for."""
         return list(keys)
 
 
